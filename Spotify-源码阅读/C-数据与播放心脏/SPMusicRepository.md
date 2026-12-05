@@ -27,3 +27,11 @@
   - **防切源串数据（快照比对）**：发起请求前先用局部变量 `currentSource = self.source` 拍下当前源快照；异步回调回来后先判断 `if (weakSelf.source != currentSource) return;`，若请求途中用户已切换了数据源，直接丢弃旧源慢请求结果，防止污染新源缓存与 UI。
   - **线程与锁**：`SP_MAIN_WORK` 统一把回调切回主线程；写入普通可变字典 `cachedHomeSectionsByCategory` 时用 `@synchronized` 加锁防多线程读写崩溃，随后调用 `warmCachesFromHomeSections:` 把首页里已含曲目的歌单/专辑预热进 LRU 缓存。
   - **为何不在类内再把这套模板抽成一个万能函数**：OC 缺乏优雅的块返回泛型，各个接口的 `completion` 参数签名不同（单对象、数组+分页布尔值、歌手+曲目双返回值），且写缓存逻辑各异；强行用 `id` 抹平类型会丧失编译期类型安全，保留 10 行显式模板更直观好调试。
+
+### 异常入参的“空对象兜底”策略（`fetchLyricsForTrack:`）
+- **结论**：当 `trackId.length == 0` 时，不直接 `return` 也不抛 `NSError`，而是在主线程回调一个合法的空 `SPLyricDocument` 对象（`lines = @[]`、`error = nil`），让 UI 优雅展示“暂无歌词”。
+- **代码定位**：`SPMusicRepository.m:L306-L311`、`SPLyricModel.m:L130-L135`
+- **要点**：
+  - **入口拦截**：无 `trackId` 时查缓存和发网络请求均无意义，直接提前阻断。
+  - **必调 `completion` 防卡死**：异步方法提前返回前仍需回调 `completion`，避免调用方（如播放页歌词区）永远卡在 Loading 状态。
+  - **空对象模式（Null Object Pattern）**：返回结构完整的空 `SPLyricDocument`（而非 `nil` + `error`），既避免刺眼的错误弹窗，也省去上游频繁判空。
